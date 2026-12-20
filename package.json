@@ -1,0 +1,13 @@
+{
+  "name": "stgnf-vp-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.6.1",
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c blue,green \"uv run stgnf serve\" \"pnpm --filter main-platform dev\"",
+    "build": "pnpm --filter main-platform build",
+    "type-check": "pnpm --filter main-platform type-check"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
