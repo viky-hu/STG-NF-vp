@@ -1,7 +1,7 @@
 import random
 import json
-import os
 import shutil
+from argparse import Namespace
 from pathlib import Path
 import numpy as np
 import torch
@@ -16,9 +16,9 @@ from args import create_exp_dirs
 from args import init_parser, init_sub_args
 from dataset import get_dataset_and_loader
 from utils.train_utils import dump_args, init_model_params
-from utils.scoring_utils import score_dataset, get_dataset_scores, smooth_scores
+from utils.scoring_utils import get_dataset_scores, smooth_scores
 from utils.train_utils import calc_num_of_params
-from stgnf_app.config import OUTPUT_ROOT
+from stgnf_app.config import OUTPUT_ROOT, TRAINED_CHECKPOINT
 
 
 def main():
@@ -31,9 +31,9 @@ def main():
     else:
         random.seed(args.seed)
         torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = True
+        torch.backends.cudnn.benchmark = False
         torch.manual_seed(args.seed)
-        np.random.seed(0)
+        np.random.seed(args.seed)
 
     args, model_args = init_sub_args(args)
     args.ckpt_dir = create_exp_dirs(args.exp_dir, dirmap=args.dataset)
@@ -45,36 +45,32 @@ def main():
     model = STG_NF(**model_args)
     num_of_params = calc_num_of_params(model)
     trainer = Trainer(args, model, loader['train'], loader['test'],
-                      optimizer_f=init_optimizer(args.model_optimizer, lr=args.model_lr),
+                      optimizer_f=init_optimizer(args.model_optimizer, lr=args.model_lr,
+                                                 weight_decay=args.model_weight_decay),
                       scheduler_f=init_scheduler(args.model_sched, lr=args.model_lr, epochs=args.epochs))
-    if pretrained:
-        trainer.load_checkpoint(pretrained)
-    else:
-        writer = SummaryWriter()
-        trainer.train(log_writer=writer)
+    checkpoint = Path(pretrained) if pretrained else Path(args.ckpt_dir) / TRAINED_CHECKPOINT.name
+    if not pretrained:
+        with SummaryWriter(log_dir=str(Path(args.ckpt_dir) / "tensorboard")) as writer:
+            trainer.train(log_writer=writer)
         dump_args(args, args.ckpt_dir)
 
-    normality_scores = trainer.test()
-    auc, scores = score_dataset(normality_scores, dataset["test"].metadata, args=args)
-
-    # Logging and recording results
-    print("\n-------------------------------------------------------")
-    print("\033[92m Done with {}% AuC for {} samples\033[0m".format(auc * 100, scores.shape[0]))
-    print("-------------------------------------------------------\n\n")
-
-    # Preserve the official score path while exporting compact, defense-ready artifacts.
-    gt_by_clip, score_by_clip = get_dataset_scores(normality_scores, dataset["test"].metadata, args=args)
+    trainer.load_checkpoint(checkpoint)
+    window_normality = trainer.test()
+    metadata = dataset["test"].metadata
+    gt_by_clip, score_by_clip = get_dataset_scores(window_normality, metadata, args=args)
     score_by_clip = smooth_scores(score_by_clip)
     normal_labels = np.concatenate(gt_by_clip).astype(np.int8)
     normality_scores = np.concatenate(score_by_clip).astype(np.float64)
     anomaly_labels = 1 - normal_labels
     anomaly_scores = -normality_scores
+    auc = roc_auc_score(anomaly_labels, anomaly_scores)
+    print(f"{args.dataset} frame-level Micro AUC: {auc * 100:.3f}% ({len(anomaly_labels)} frames)")
     report_dir = OUTPUT_ROOT / "report_assets"
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     figure_dir = Path(args.ckpt_dir) / "figures"
     figure_dir.mkdir(parents=True, exist_ok=True)
-    history_path = Path(args.ckpt_dir) / "train_history.json"
+    history_path = checkpoint.parent / "train_history.json"
     history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
     fpr, tpr, thresholds = roc_curve(anomaly_labels, anomaly_scores)
     roc_points = np.linspace(0.0, 1.0, 101)
@@ -97,9 +93,12 @@ def main():
         "abnormal_frame_count": int((normal_labels == 0).sum()),
         "score_direction": "higher anomaly score means more abnormal",
         "model_parameters": int(sum(parameter.numel() for parameter in model.parameters())),
-        "checkpoint": str(args.checkpoint or Path(args.ckpt_dir) / "stgnf-shanghaitech-best.pth.tar"),
+        "checkpoint": str(checkpoint.resolve()),
+        "checkpoint_epoch": int(trainer.start_epoch),
+        "training_seed": None if pretrained else args.seed,
         "recommended_alert_threshold": recommended_threshold,
         "alert_threshold_normal_quantile": 0.99,
+        "alert_threshold_source": "official_test_normal_frames_diagnostic",
         "clip_count": len(score_by_clip),
         "training_history": history,
         "roc": {"fpr": roc_points.tolist(), "tpr": roc_curve_points},
@@ -114,6 +113,17 @@ def main():
             "anomaly_mask": example_labels.tolist(),
         },
     }
+    if args.dataset == "ShanghaiTech":
+        hr_args = Namespace(**{**vars(args), "dataset": "ShanghaiTech-HR"})
+        hr_labels, hr_scores = get_dataset_scores(window_normality, metadata, args=hr_args)
+        hr_labels = np.concatenate(hr_labels)
+        hr_auc = roc_auc_score(hr_labels, np.concatenate(smooth_scores(hr_scores)))
+        summary["shanghaitech_hr"] = {
+            "frame_level_micro_auc": float(hr_auc),
+            "frame_count": len(hr_labels),
+            "clip_count": len(hr_scores),
+        }
+        print(f"ShanghaiTech-HR frame-level Micro AUC: {hr_auc * 100:.3f}% ({len(hr_labels)} frames)")
     summary_path = Path(args.ckpt_dir) / "eval_summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     (OUTPUT_ROOT / "eval_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -162,11 +172,9 @@ def main():
     figure.savefig(report_dir / "fig4_case_timeline.png", dpi=300)
     plt.close(figure)
 
-    if not args.checkpoint:
-        best_checkpoint = Path(args.ckpt_dir) / "stgnf-shanghaitech-best.pth.tar"
-        if best_checkpoint.is_file():
-            Path("checkpoints").mkdir(exist_ok=True)
-            shutil.copy2(best_checkpoint, Path("checkpoints/stgnf-shanghaitech-best.pth.tar"))
+    if not pretrained:
+        TRAINED_CHECKPOINT.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(checkpoint, TRAINED_CHECKPOINT)
 
 
 if __name__ == '__main__':

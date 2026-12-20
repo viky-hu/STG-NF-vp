@@ -1,0 +1,13 @@
+{
+  "pipeline": "normal-prior-v1",
+  "model_id": "b7a9bc93046ce6cac78a94abf6d4ceab87aab7f6d70e12bb473b658d01b1c4ab",
+  "pose_id": "869e83fcdffdc7371fa4e34cd8e51c838cc729571d1635e5141e3075e9319dc0",
+  "minimum": 3,
+  "threshold": 7.136640156073525,
+  "source": "validation_p99",
+  "clips": [
+    "validation/vtest.avi"
+  ],
+  "frames": 213,
+  "exceedance": 0.014084507042253521
+}

@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.6.1",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c blue,green \"uv run stgnf serve\" \"pnpm --filter main-platform dev\"",
+    "dev": "concurrently -k -n API,WEB -c blue,green \"uv run --no-sync python -m uvicorn stgnf_app.api:app --host 127.0.0.1 --port 8765 --reload --reload-dir stgnf_app\" \"pnpm --filter main-platform dev\"",
     "build": "pnpm --filter main-platform build",
     "type-check": "pnpm --filter main-platform type-check"
   },

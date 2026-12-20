@@ -4,11 +4,20 @@ import hashlib
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from stgnf_app.config import VIDEO_ROOT
 
 VIDEO_EXTENSIONS = {".avi", ".mkv", ".mov", ".mp4", ".m4v"}
 FRAME_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+
+
+def read_image_frame(path: Path) -> np.ndarray | None:
+    try:
+        encoded = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    return cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
 
 
 def discover_clips() -> list[dict]:
@@ -45,7 +54,7 @@ def discover_clips() -> list[dict]:
             continue
         relative = folder.relative_to(VIDEO_ROOT).as_posix()
         clip_id = hashlib.sha1(relative.encode("utf-8")).hexdigest()[:12]
-        image = cv2.imread(str(frames[0]))
+        image = read_image_frame(frames[0])
         height, width = image.shape[:2] if image is not None else (0, 0)
         clips.append({
             "id": clip_id,

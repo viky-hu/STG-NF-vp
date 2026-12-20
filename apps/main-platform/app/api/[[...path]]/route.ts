@@ -7,7 +7,7 @@ function supportedPath(parts: string[]) {
   if (parts.length === 1 && ["status", "clips"].includes(parts[0])) return true;
   if (parts.length === 1 && parts[0] === "jobs") return true;
   if (parts.length === 2 && parts[0] === "jobs") return true;
-  return parts.length === 3 && parts[0] === "jobs" && parts[2] === "video";
+  return parts.length === 3 && ((parts[0] === "jobs" && ["video","cancel"].includes(parts[2])) || (parts[0]==="clips" && ["preview","video"].includes(parts[2])));
 }
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
@@ -15,19 +15,21 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path?: s
   if (!supportedPath(path)) return Response.json({ error: "Unsupported local API path" }, { status: 404 });
 
   const suffix = path.join("/");
-  const url = `${apiOrigin}/api/${suffix}`;
-  const body = request.method === "POST" ? await request.arrayBuffer() : undefined;
+  const url = `${apiOrigin}/api/${suffix}${request.nextUrl.search}`;
+  const body = request.method === "POST" ? request.body : undefined;
   try {
     const upstream = await fetch(url, {
       method: request.method,
       body,
-      headers: request.method === "POST" ? { "content-type": request.headers.get("content-type") ?? "application/json" } : undefined,
+      ...(body ? {duplex:"half" as const} : {}),
+      headers: request.method === "POST" ? { "content-type": request.headers.get("content-type") ?? "application/json" } : request.headers.has("range")?{range:request.headers.get("range")!}:undefined,
       cache: "no-store",
     });
     return new Response(upstream.body, {
       status: upstream.status,
       headers: {
         "content-type": upstream.headers.get("content-type") ?? "application/json",
+        ...Object.fromEntries([...upstream.headers].filter(([k])=>["content-length","content-range","accept-ranges"].includes(k))),
         "cache-control": "no-store",
         ...(upstream.headers.get("content-disposition") ? { "content-disposition": upstream.headers.get("content-disposition")! } : {}),
       },

@@ -11,7 +11,10 @@ from urllib.request import urlopen
 import torch
 
 from stgnf_app.clips import discover_clips
-from stgnf_app.config import CHECKPOINT_ROOT, DATA_ROOT, OFFICIAL_CHECKPOINT, ROOT, VIDEO_ROOT, YOLO_WEIGHTS
+from stgnf_app.config import (
+    CHECKPOINT_ROOT, DATA_ROOT, DEMO_ASSETS, OFFICIAL_CHECKPOINT, ROOT,
+    TRAINED_CHECKPOINT, VIDEO_ROOT, YOLO_WEIGHTS,
+)
 from stgnf_app.data_checks import download_and_prepare, inspect_dataset
 
 
@@ -50,7 +53,30 @@ def _ensure_official_checkpoint() -> Path:
     return OFFICIAL_CHECKPOINT
 
 
-def _run_official(checkpoint: str | None = None) -> int:
+def _prepare_demo() -> None:
+    _ensure_yolo_weights()
+    calibration = TRAINED_CHECKPOINT.with_suffix(".calibration.json")
+    for path in (TRAINED_CHECKPOINT, calibration):
+        if not path.exists():
+            shutil.copyfile(DEMO_ASSETS / path.name, path)
+
+    if discover_clips():
+        return
+    sample = VIDEO_ROOT / "samples" / "vtest.avi"
+    temporary = sample.with_suffix(".download")
+    url = "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/vtest.avi"
+    try:
+        sample.parent.mkdir(parents=True, exist_ok=True)
+        with urlopen(url, timeout=15) as response, temporary.open("wb") as destination:
+            shutil.copyfileobj(response, destination)
+        temporary.replace(sample)
+    except OSError as exc:
+        print(f"Sample download failed. You can import a local video in the demo. ({exc})")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _run_official(checkpoint: str | None = None, seed: int = 42) -> int:
     command = [
         sys.executable,
         str(ROOT / "train_eval.py"),
@@ -58,6 +84,7 @@ def _run_official(checkpoint: str | None = None) -> int:
         "--data_dir", str(DATA_ROOT),
         "--exp_dir", str(DATA_ROOT / "exp_dir"),
         "--device", "cuda:0" if torch.cuda.is_available() else "cpu",
+        "--seed", str(seed),
         "--num_workers", "0",
         "--seg_len", "24",
         "--seg_stride", "6",
@@ -83,9 +110,11 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command", required=True)
     prepare = subparsers.add_parser("prepare", help="download and check official ShanghaiTech poses and cache YOLO pose weights")
     prepare.add_argument("--archive", type=Path, help="use an already downloaded official STG-NF data ZIP")
+    subparsers.add_parser("prepare-demo", help="install the bundled model and cache public demo assets")
     subparsers.add_parser("check-data", help="inspect official pose JSON and frame-mask counts")
     subparsers.add_parser("index-clips", help="list available local RGB video and frame-sequence clips")
-    subparsers.add_parser("train", help="train and evaluate the official eight-epoch STG-NF configuration")
+    train = subparsers.add_parser("train", help="train and evaluate the official eight-epoch STG-NF configuration")
+    train.add_argument("--seed", type=int, default=42, help="training seed (default: 42)")
     evaluate = subparsers.add_parser("evaluate", help="run official frame-level scoring with an existing checkpoint")
     evaluate.add_argument("--checkpoint", required=True)
     serve = subparsers.add_parser("serve", help="start the loopback-only inference API")
@@ -101,6 +130,8 @@ def main() -> None:
         if torch.cuda.is_available():
             print("GPU:", torch.cuda.get_device_name(0))
         _print_json(download_and_prepare(args.archive))
+    elif args.command == "prepare-demo":
+        _prepare_demo()
     elif args.command == "check-data":
         report = inspect_dataset()
         _print_json(report)
@@ -117,7 +148,7 @@ def main() -> None:
             raise SystemExit("Official data failed its 330-train / 107-test / 107-mask integrity check. Run `uv run stgnf prepare` first.")
         if not torch.cuda.is_available():
             raise SystemExit("CUDA is unavailable. The intended RTX 5060 training environment is not active.")
-        raise SystemExit(_run_official())
+        raise SystemExit(_run_official(seed=args.seed))
     elif args.command == "evaluate":
         report = inspect_dataset()
         if not report["ready"]:

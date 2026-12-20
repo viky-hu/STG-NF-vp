@@ -89,17 +89,13 @@ class Trainer:
             shutil.copy(path_join, os.path.join(self.args.ckpt_dir, 'checkpoint_best.pth.tar'))
 
     def load_checkpoint(self, filename):
-        filename = filename
-        try:
-            checkpoint = torch.load(filename, weights_only=False)
-            self.start_epoch = checkpoint['epoch']
-            self.model.load_state_dict(checkpoint['state_dict'], strict=False)
-            self.model.set_actnorm_init()
-            self.optimizer.load_state_dict(checkpoint['optimizer'])
-            print("Checkpoint loaded successfully from '{}' at (epoch {})\n"
-                  .format(filename, checkpoint['epoch']))
-        except FileNotFoundError:
-            print("No checkpoint exists from '{}'. Skipping...\n".format(self.args.ckpt_dir))
+        checkpoint = torch.load(filename, map_location=self.args.device, weights_only=False)
+        self.start_epoch = checkpoint['epoch']
+        self.model.load_state_dict(checkpoint['state_dict'])
+        self.model.set_actnorm_init()
+        self.optimizer.load_state_dict(checkpoint['optimizer'])
+        print("Checkpoint loaded successfully from '{}' at (epoch {})\n"
+              .format(filename, checkpoint['epoch']))
 
     def train(self, log_writer=None, clip=100):
         time_str = time.strftime("%b%d_%H%M_")

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEMO_ASSETS = ROOT / "demo_assets"
 DATA_ROOT = Path(os.environ.get("STGNF_DATA_ROOT", ROOT / "data")).resolve()
 SHANGHAITECH_ROOT = DATA_ROOT / "ShanghaiTech"
 POSE_TRAIN = SHANGHAITECH_ROOT / "pose" / "train"
@@ -26,4 +27,3 @@ EPOCHS = 8
 LEARNING_RATE = 5e-4
 LEARNING_RATE_DECAY = 0.99
 WEIGHT_DECAY = 5e-5
-MAX_VIDEO_FRAMES = 750

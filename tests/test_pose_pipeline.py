@@ -1,12 +1,12 @@
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 import torch
 
 from models.STG_NF.model_pose import STG_NF
-from stgnf_app.config import OFFICIAL_CHECKPOINT
-from stgnf_app.inference import coco17_to_openpose18
-from stgnf_app.inference import _load_checkpoint
+from stgnf_app.config import OFFICIAL_CHECKPOINT, SEGMENT_LENGTH
+from stgnf_app.inference import _load_checkpoint, _score_track, coco17_to_openpose18
 from utils.data_utils import normalize_pose
 
 
@@ -28,6 +28,20 @@ class PosePipelineTests(unittest.TestCase):
         np.testing.assert_allclose(normalized[..., :2].mean(axis=(1, 2)), 0, atol=1e-6)
         np.testing.assert_allclose(normalized[..., 2], 0.75)
         self.assertTrue(np.isfinite(normalized).all())
+
+    def test_track_gap_stays_unscored_and_complete_windows_are_batched(self) -> None:
+        pose = np.repeat(np.arange(18, dtype=np.float32)[:, None], 3, axis=1)
+        track = [pose] * SEGMENT_LENGTH + [None] * 5 + [pose] * SEGMENT_LENGTH
+        model = Mock(return_value=(None, torch.tensor([1.0, 2.0])))
+
+        scores = _score_track(model, track, width=856, height=480, device="cpu")
+
+        model.assert_called_once()
+        self.assertEqual(tuple(model.call_args.args[0].shape), (2, 2, SEGMENT_LENGTH, 18))
+        self.assertEqual(
+            [(index, score) for index, score in enumerate(scores) if score is not None],
+            [(SEGMENT_LENGTH // 2, 1.0), (SEGMENT_LENGTH + 5 + SEGMENT_LENGTH // 2, 2.0)],
+        )
 
     @unittest.skipUnless(OFFICIAL_CHECKPOINT.is_file(), "download the official checkpoint with `uv run stgnf prepare`")
     def test_official_checkpoint_loads_strictly_for_local_inference(self) -> None:

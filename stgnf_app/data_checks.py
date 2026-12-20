@@ -4,14 +4,15 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
 from stgnf_app.config import DATA_ROOT, GROUND_TRUTH, POSE_TEST, POSE_TRAIN
 
-OFFICIAL_DATA_URL = "https://drive.google.com/file/d/1o9h3Kh6zovW4FIHpNBGnYIRSbGCu-qPtV/view?usp=sharing"
+OFFICIAL_DATA_URL = "https://drive.google.com/file/d/1o9h3Kh6zovW4FIHpNBGnYIRSbGCu-qPt/view?usp=sharing"
 
 
 def _pose_files(directory: Path) -> list[Path]:
@@ -28,10 +29,12 @@ def _frames_by_index(person_frames: object) -> dict:
     return person_frames if isinstance(person_frames, dict) else {}
 
 
-def inspect_dataset() -> dict:
-    train_files = _pose_files(POSE_TRAIN)
-    test_files = _pose_files(POSE_TEST)
-    mask_files = sorted(GROUND_TRUTH.glob("*.npy")) if GROUND_TRUTH.is_dir() else []
+def inspect_dataset(
+    train_dir: Path = POSE_TRAIN, test_dir: Path = POSE_TEST, mask_dir: Path = GROUND_TRUTH,
+) -> dict:
+    train_files = _pose_files(train_dir)
+    test_files = _pose_files(test_dir)
+    mask_files = sorted(mask_dir.glob("*.npy")) if mask_dir.is_dir() else []
     report = {
         "train_videos": len(train_files),
         "test_videos": len(test_files),
@@ -40,9 +43,9 @@ def inspect_dataset() -> dict:
         "invalid_pose_frames": 0,
         "invalid_ground_truth_masks": 0,
         "missing_test_masks": [],
-        "train_pose_directory": str(POSE_TRAIN),
-        "test_pose_directory": str(POSE_TEST),
-        "ground_truth_directory": str(GROUND_TRUTH),
+        "train_pose_directory": str(train_dir),
+        "test_pose_directory": str(test_dir),
+        "ground_truth_directory": str(mask_dir),
         "sample_pose": None,
         "sample_mask": None,
         "ready": False,
@@ -130,15 +133,25 @@ def _merge_directory(source: Path, destination: Path) -> None:
             shutil.copy2(item, target)
 
 
-def _find_directory(extraction: Path, name: str, suffix: str | None = None) -> Path | None:
-    candidates = []
-    for path in extraction.rglob(name):
-        if not path.is_dir():
-            continue
-        if suffix and not any(file.name.endswith(suffix) for file in path.iterdir() if file.is_file()):
-            continue
-        candidates.append(path)
-    return max(candidates, key=lambda path: sum(1 for _ in path.iterdir()), default=None)
+def _extract_shanghaitech(archive: Path, extraction: Path) -> None:
+    accepted = {
+        ("shanghaitech", "pose", "train"): ("train", "_tracked_person.json"),
+        ("shanghaitech", "pose", "test"): ("test", "_tracked_person.json"),
+        ("shanghaitech", "gt", "test_frame_mask"): ("masks", ".npy"),
+    }
+    with zipfile.ZipFile(archive) as package:
+        for member in package.infolist():
+            path = PurePosixPath(member.filename)
+            rule = accepted.get(tuple(part.lower() for part in path.parent.parts[-3:]))
+            if rule is None or member.is_dir():
+                continue
+            folder, suffix = rule
+            if not path.name.endswith(suffix) or "\\" in path.name or ":" in path.name:
+                continue
+            target = extraction / folder / path.name
+            target.parent.mkdir(exist_ok=True)
+            with package.open(member) as source, target.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
 
 
 def download_and_prepare(archive_path: Path | None = None) -> dict:
@@ -165,20 +178,18 @@ def download_and_prepare(archive_path: Path | None = None) -> dict:
             ) from error
     if not archive.is_file() or archive.stat().st_size == 0:
         raise FileNotFoundError(f"Official pose archive is missing or empty: {archive}")
-    extraction = download_root / "extracted"
-    extraction.mkdir(exist_ok=True)
-    with zipfile.ZipFile(archive) as zipped:
-        zipped.extractall(extraction)
-
-    train_source = _find_directory(extraction, "train", "_tracked_person.json")
-    test_source = _find_directory(extraction, "test", "_tracked_person.json")
-    truth_source = _find_directory(extraction, "test_frame_mask", ".npy")
-    if train_source is None or test_source is None or truth_source is None:
-        raise RuntimeError("The official archive did not contain the expected pose/train, pose/test, and gt/test_frame_mask folders.")
-
-    _merge_directory(train_source, POSE_TRAIN)
-    _merge_directory(test_source, POSE_TEST)
-    _merge_directory(truth_source, GROUND_TRUTH)
+    with tempfile.TemporaryDirectory(prefix="shanghaitech-", dir=download_root) as temporary:
+        extraction = Path(temporary)
+        _extract_shanghaitech(archive, extraction)
+        train_source = extraction / "train"
+        test_source = extraction / "test"
+        truth_source = extraction / "masks"
+        staged_report = inspect_dataset(train_source, test_source, truth_source)
+        if not staged_report["ready"]:
+            raise RuntimeError(f"ShanghaiTech archive integrity check failed: {json.dumps(staged_report, ensure_ascii=False)}")
+        _merge_directory(train_source, POSE_TRAIN)
+        _merge_directory(test_source, POSE_TEST)
+        _merge_directory(truth_source, GROUND_TRUTH)
     report = inspect_dataset()
     if not report["ready"]:
         raise RuntimeError(f"Official data integrity check failed: {json.dumps(report, ensure_ascii=False)}")
