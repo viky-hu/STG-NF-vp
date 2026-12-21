@@ -6,7 +6,7 @@ import torch
 from ultralytics.utils import YAML
 
 from models.STG_NF.model_pose import STG_NF
-from stgnf_app.config import BYTETRACK_CONFIG, OFFICIAL_CHECKPOINT, SEGMENT_LENGTH
+from stgnf_app.config import BYTETRACK_CONFIG, OFFICIAL_CHECKPOINT, SEGMENT_LENGTH, YOLO_IMGSZ
 from stgnf_app.inference import (
     _interpolate_short_gaps,
     _load_checkpoint,
@@ -92,6 +92,7 @@ class PosePipelineTests(unittest.TestCase):
         self.assertIsNone(interpolated[3])
 
     def test_surveillance_bytetrack_config(self) -> None:
+        self.assertEqual(YOLO_IMGSZ, 1280)
         self.assertTrue(BYTETRACK_CONFIG.is_file())
         self.assertEqual(
             YAML.load(BYTETRACK_CONFIG),

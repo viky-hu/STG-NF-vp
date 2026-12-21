@@ -316,6 +316,7 @@ def run_inference(
             tracker=str(BYTETRACK_CONFIG),
             verbose=False,
             device=0 if device.startswith("cuda") else "cpu",
+            half=device.startswith("cuda"),
         )[0]
         if (
             result.boxes is not None
@@ -470,6 +471,8 @@ def run_inference(
             "pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-c:v",
             "libx264",
+            "-preset",
+            "veryfast",
             "-pix_fmt",
             "yuv420p",
             "-movflags",

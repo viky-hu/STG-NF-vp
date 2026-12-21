@@ -53,6 +53,26 @@ def _ensure_official_checkpoint() -> Path:
     return OFFICIAL_CHECKPOINT
 
 
+def _install_demo_clips() -> int:
+    bundled = DEMO_ASSETS / "clips"
+    if not bundled.is_dir():
+        return 0
+    existing_names = {clip["name"] for clip in discover_clips(refresh=True)}
+    target_dir = VIDEO_ROOT / "demo"
+    installed = 0
+    for source in sorted(bundled.glob("*.mp4")):
+        stem = source.stem
+        base_id = stem.split("_", 1)[1] if stem.startswith(("abnormal_", "normal_")) else stem
+        if stem in existing_names or base_id in existing_names:
+            continue
+        target = target_dir / source.name
+        if not target.exists():
+            target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            installed += 1
+    return installed
+
+
 def _prepare_demo() -> None:
     _ensure_yolo_weights()
     calibration = TRAINED_CHECKPOINT.with_suffix(".calibration.json")
@@ -60,7 +80,8 @@ def _prepare_demo() -> None:
         if not path.exists():
             shutil.copyfile(DEMO_ASSETS / path.name, path)
 
-    if discover_clips():
+    _install_demo_clips()
+    if discover_clips(refresh=True):
         return
     sample = VIDEO_ROOT / "samples" / "vtest.avi"
     temporary = sample.with_suffix(".download")

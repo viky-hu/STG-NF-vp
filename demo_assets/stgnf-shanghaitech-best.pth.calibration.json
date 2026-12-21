@@ -3,11 +3,11 @@
   "model_id": "b7a9bc93046ce6cac78a94abf6d4ceab87aab7f6d70e12bb473b658d01b1c4ab",
   "pose_id": "61921abe1f2ed930bf28328a16b3162278cdb239a1e8280b6ac827119f13cee0",
   "minimum": 3,
-  "threshold": 6.998715709601436,
+  "threshold": 7.503289760590267,
   "source": "validation_p99",
   "clips": [
     "validation/vtest.avi"
   ],
-  "frames": 628,
-  "exceedance": 0.011146496815286623
+  "frames": 772,
+  "exceedance": 0.010362694300518135
 }
