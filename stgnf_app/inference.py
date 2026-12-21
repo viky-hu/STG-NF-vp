@@ -19,10 +19,14 @@ from ultralytics import YOLO
 from models.STG_NF.model_pose import STG_NF
 from stgnf_app.clips import read_image_frame, resolve_clip
 from stgnf_app.config import (
+    BYTETRACK_CONFIG,
     GROUND_TRUTH,
     JOB_ROOT,
     SEGMENT_LENGTH,
+    TRACK_MAX_INTERP_GAP,
     TRAINED_CHECKPOINT,
+    YOLO_CONF,
+    YOLO_IMGSZ,
     YOLO_WEIGHTS,
 )
 from utils.data_utils import normalize_pose
@@ -183,9 +187,32 @@ def coco17_to_openpose18(keypoints: np.ndarray) -> np.ndarray:
     ]
 
 
+def _interpolate_short_gaps(
+    poses: list[np.ndarray | None], max_gap: int = TRACK_MAX_INTERP_GAP
+) -> list[np.ndarray | None]:
+    """Fill bounded gaps for scoring while preserving the original track."""
+    interpolated = poses.copy()
+    previous_valid = None
+    for index, pose in enumerate(poses):
+        if pose is None or not np.isfinite(pose).all():
+            continue
+        if previous_valid is not None:
+            left_index, left_pose = previous_valid
+            gap = index - left_index - 1
+            if 1 <= gap <= max_gap:
+                for offset in range(1, gap + 1):
+                    weight = offset / (gap + 1)
+                    interpolated[left_index + offset] = (
+                        (1 - weight) * left_pose + weight * pose
+                    )
+        previous_valid = index, pose
+    return interpolated
+
+
 def _score_track(
     model: STG_NF, poses: list[np.ndarray | None], width: int, height: int, device: str
 ) -> list[float | None]:
+    poses = _interpolate_short_gaps(poses)
     scores: list[float | None] = [None] * len(poses)
     valid = [pose is not None and np.isfinite(pose).all() for pose in poses]
     starts = [
@@ -284,7 +311,9 @@ def run_inference(
         result = detector.track(
             frame,
             persist=True,
-            tracker="bytetrack.yaml",
+            imgsz=YOLO_IMGSZ,
+            conf=YOLO_CONF,
+            tracker=str(BYTETRACK_CONFIG),
             verbose=False,
             device=0 if device.startswith("cuda") else "cpu",
         )[0]

@@ -26,7 +26,7 @@ def _ensure_yolo_weights() -> Path:
     CHECKPOINT_ROOT.mkdir(parents=True, exist_ok=True)
     if YOLO_WEIGHTS.is_file():
         return YOLO_WEIGHTS
-    print("Fetching the official Ultralytics yolo11n-pose.pt asset.", flush=True)
+    print(f"Fetching the official Ultralytics {YOLO_WEIGHTS.name} asset.", flush=True)
     from ultralytics.utils.downloads import attempt_download_asset
 
     downloaded = Path(attempt_download_asset(str(YOLO_WEIGHTS), repo="ultralytics/assets"))

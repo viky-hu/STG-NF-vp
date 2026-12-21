@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
+from threading import Thread
+from time import monotonic
 
 import cv2
 import torch
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from stgnf_app.clips import VIDEO_EXTENSIONS, discover_clips, resolve_clip
 from stgnf_app.config import (
@@ -25,7 +31,26 @@ from stgnf_app.inference import calibration, fingerprint, frame_range, iter_fram
 from stgnf_app.jobs import create_job, get_job, job_payload
 from stgnf_app.playback import playback_file
 
-app = FastAPI(title="STG-NF Local Demo API", version="1.0.0")
+logger = logging.getLogger(__name__)
+
+
+def _warm_first_clip() -> None:
+    try:
+        clips = discover_clips()
+        if clips:
+            clip, path = resolve_clip(clips[0]["id"])
+            playback_file(clip, path)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        logger.warning("Could not prewarm the first clip preview", exc_info=True)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Thread(target=_warm_first_clip, name="clip-preview-warmup", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="STG-NF Local Demo API", version="1.0.0", lifespan=lifespan)
 
 
 class CreateJobRequest(BaseModel):
@@ -34,9 +59,14 @@ class CreateJobRequest(BaseModel):
     end_ms: int | None = Field(default=None, gt=0)
 
 
-def benchmark_reports(model_id):
+def benchmark_reports(model_id: str | None):
     if not model_id:
         return None, None
+    return _read_benchmark_reports(model_id, int(monotonic() // 10))
+
+
+@lru_cache(maxsize=4)
+def _read_benchmark_reports(model_id: str, _time_bucket: int):
     local = official = None
     root = DATA_ROOT / "exp_dir" / "ShanghaiTech"
     reports = sorted(
@@ -63,7 +93,9 @@ def benchmark_reports(model_id):
 
 
 @app.get("/api/status")
-def status() -> dict:
+def status(refresh: bool = False) -> dict:
+    if refresh:
+        _read_benchmark_reports.cache_clear()
     checkpoint = TRAINED_CHECKPOINT
     model_id = fingerprint(checkpoint) if checkpoint.is_file() else None
     report, official = benchmark_reports(model_id)
@@ -84,8 +116,8 @@ def status() -> dict:
 
 
 @app.get("/api/clips")
-def clips() -> dict:
-    return {"clips": discover_clips()}
+def clips(refresh: bool = False) -> dict:
+    return {"clips": discover_clips(refresh=refresh)}
 
 
 @app.post("/api/jobs")
@@ -159,9 +191,8 @@ async def upload(request: Request, name: str):
         temp.rename(dest)
     finally:
         temp.unlink(missing_ok=True)
-    return next(
-        x for x in discover_clips() if x["relative_path"] == "imports/" + dest.name
-    )
+    clips = await run_in_threadpool(discover_clips, refresh=True)
+    return next(clip for clip in clips if clip["relative_path"] == "imports/" + dest.name)
 
 
 @app.get("/api/clips/{clip_id}/preview")

@@ -39,6 +39,9 @@ py-modules = ["args", "dataset"]
 include = ["stgnf_app*", "models*", "utils*"]
 namespaces = true
 
+[tool.setuptools.package-data]
+stgnf_app = ["bytetrack_surveillance.yaml"]
+
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"

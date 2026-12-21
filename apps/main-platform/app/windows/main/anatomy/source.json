@@ -3,15 +3,15 @@
     {
       "fileName": "stgnf_app/inference.py",
       "title": "姿态与跟踪",
-      "lineStart": 279,
-      "activeLine": 284,
-      "source": "    detector = YOLO(str(YOLO_WEIGHTS))\n\n    track_poses: dict[int, list[np.ndarray | None]] = {}\n    track_boxes: dict[int, dict[int, np.ndarray]] = {}\n    for frame_index, frame in enumerate(iter_frames(source_path, clip[\"source\"], span)):\n        result = detector.track(\n            frame,\n            persist=True,\n            tracker=\"bytetrack.yaml\",\n            verbose=False,\n            device=0 if device.startswith(\"cuda\") else \"cpu\",\n        )[0]\n        if (\n            result.boxes is not None\n            and result.keypoints is not None\n            and result.boxes.id is not None\n        ):\n            box_values = result.boxes.xyxy.detach().cpu().numpy()\n            keypoint_values = result.keypoints.data.detach().cpu().numpy()\n            raw_ids = result.boxes.id\n            track_ids = raw_ids.detach().cpu().numpy().astype(int).tolist()\n            for index, track_id in enumerate(track_ids):\n                track_poses.setdefault(track_id, [None] * count)\n                track_boxes.setdefault(track_id, {})[frame_index] = box_values[index]\n                xy = keypoint_values[index, :, :2]\n                confidence = (\n                    keypoint_values[index, :, 2]\n                    if keypoint_values.shape[-1] > 2\n                    else np.ones(17)\n                )\n                track_poses[track_id][frame_index] = coco17_to_openpose18(\n                    np.column_stack((xy, confidence))\n                )"
+      "lineStart": 306,
+      "activeLine": 311,
+      "source": "    detector = YOLO(str(YOLO_WEIGHTS))\n\n    track_poses: dict[int, list[np.ndarray | None]] = {}\n    track_boxes: dict[int, dict[int, np.ndarray]] = {}\n    for frame_index, frame in enumerate(iter_frames(source_path, clip[\"source\"], span)):\n        result = detector.track(\n            frame,\n            persist=True,\n            imgsz=YOLO_IMGSZ,\n            conf=YOLO_CONF,\n            tracker=str(BYTETRACK_CONFIG),\n            verbose=False,\n            device=0 if device.startswith(\"cuda\") else \"cpu\",\n        )[0]\n        if (\n            result.boxes is not None\n            and result.keypoints is not None\n            and result.boxes.id is not None\n        ):\n            box_values = result.boxes.xyxy.detach().cpu().numpy()\n            keypoint_values = result.keypoints.data.detach().cpu().numpy()\n            raw_ids = result.boxes.id\n            track_ids = raw_ids.detach().cpu().numpy().astype(int).tolist()\n            for index, track_id in enumerate(track_ids):\n                track_poses.setdefault(track_id, [None] * count)\n                track_boxes.setdefault(track_id, {})[frame_index] = box_values[index]\n                xy = keypoint_values[index, :, :2]\n                confidence = (\n                    keypoint_values[index, :, 2]\n                    if keypoint_values.shape[-1] > 2\n                    else np.ones(17)\n                )\n                track_poses[track_id][frame_index] = coco17_to_openpose18(\n                    np.column_stack((xy, confidence))\n                )"
     },
     {
       "fileName": "stgnf_app/inference.py",
       "title": "PyTorch 张量",
-      "lineStart": 199,
-      "activeLine": 208,
+      "lineStart": 226,
+      "activeLine": 235,
       "source": "        windows = np.stack(\n            [np.stack(poses[start : start + SEGMENT_LENGTH]) for start in batch_starts]\n        )\n        with np.errstate(divide=\"ignore\", invalid=\"ignore\"):\n            normalized = normalize_pose(windows, vid_res=[width, height])\n        usable = np.isfinite(normalized).all(axis=(1, 2, 3))\n        if not usable.any():\n            continue\n        tensor = (\n            torch.from_numpy(normalized[usable].transpose(0, 3, 1, 2)[:, :2])\n            .float()\n            .to(device)\n        )\n        with torch.inference_mode():\n            # Match Trainer.test: likelihood under the normal prior, never the zero-mean fallback.\n            _, nll = model(tensor, label=torch.ones(tensor.shape[0], device=device))"
     }
   ],
@@ -19,16 +19,16 @@
     {
       "fileName": "stgnf_app/inference.py",
       "title": "关节重排",
-      "lineStart": 172,
-      "activeLine": 179,
+      "lineStart": 176,
+      "activeLine": 183,
       "source": "def coco17_to_openpose18(keypoints: np.ndarray) -> np.ndarray:\n    \"\"\"Match the exact 17-to-18 reordering used by the official STG-NF loader.\"\"\"\n    keypoints = np.asarray(keypoints, dtype=np.float32)\n    if keypoints.shape != (17, 3):\n        raise ValueError(\n            f\"Expected COCO keypoints with shape (17, 3), received {keypoints.shape}.\"\n        )\n    neck = 0.5 * (keypoints[5] + keypoints[6])\n    expanded = np.concatenate((keypoints, neck[None, :]), axis=0)\n    return expanded[\n        np.asarray([0, 17, 6, 8, 10, 5, 7, 9, 12, 14, 16, 11, 13, 15, 2, 1, 4, 3])\n    ]"
     },
     {
       "fileName": "stgnf_app/inference.py",
       "title": "连续切窗与归一化",
-      "lineStart": 186,
-      "activeLine": 203,
-      "source": "def _score_track(\n    model: STG_NF, poses: list[np.ndarray | None], width: int, height: int, device: str\n) -> list[float | None]:\n    scores: list[float | None] = [None] * len(poses)\n    valid = [pose is not None and np.isfinite(pose).all() for pose in poses]\n    starts = [\n        start\n        for start in range(len(poses) - SEGMENT_LENGTH + 1)\n        if all(valid[start : start + SEGMENT_LENGTH])\n    ]\n    batch_size = 64\n    for offset in range(0, len(starts), batch_size):\n        batch_starts = np.asarray(starts[offset : offset + batch_size])\n        windows = np.stack(\n            [np.stack(poses[start : start + SEGMENT_LENGTH]) for start in batch_starts]\n        )\n        with np.errstate(divide=\"ignore\", invalid=\"ignore\"):\n            normalized = normalize_pose(windows, vid_res=[width, height])\n        usable = np.isfinite(normalized).all(axis=(1, 2, 3))\n        if not usable.any():\n            continue\n        tensor = (\n            torch.from_numpy(normalized[usable].transpose(0, 3, 1, 2)[:, :2])\n            .float()\n            .to(device)\n        )"
+      "lineStart": 212,
+      "activeLine": 230,
+      "source": "def _score_track(\n    model: STG_NF, poses: list[np.ndarray | None], width: int, height: int, device: str\n) -> list[float | None]:\n    poses = _interpolate_short_gaps(poses)\n    scores: list[float | None] = [None] * len(poses)\n    valid = [pose is not None and np.isfinite(pose).all() for pose in poses]\n    starts = [\n        start\n        for start in range(len(poses) - SEGMENT_LENGTH + 1)\n        if all(valid[start : start + SEGMENT_LENGTH])\n    ]\n    batch_size = 64\n    for offset in range(0, len(starts), batch_size):\n        batch_starts = np.asarray(starts[offset : offset + batch_size])\n        windows = np.stack(\n            [np.stack(poses[start : start + SEGMENT_LENGTH]) for start in batch_starts]\n        )\n        with np.errstate(divide=\"ignore\", invalid=\"ignore\"):\n            normalized = normalize_pose(windows, vid_res=[width, height])\n        usable = np.isfinite(normalized).all(axis=(1, 2, 3))\n        if not usable.any():\n            continue\n        tensor = (\n            torch.from_numpy(normalized[usable].transpose(0, 3, 1, 2)[:, :2])\n            .float()\n            .to(device)\n        )"
     }
   ],
   [
@@ -60,22 +60,22 @@
     {
       "fileName": "stgnf_app/inference.py",
       "title": "窗口中心落分",
-      "lineStart": 207,
-      "activeLine": 215,
+      "lineStart": 234,
+      "activeLine": 242,
       "source": "        tensor = (\n            torch.from_numpy(normalized[usable].transpose(0, 3, 1, 2)[:, :2])\n            .float()\n            .to(device)\n        )\n        with torch.inference_mode():\n            # Match Trainer.test: likelihood under the normal prior, never the zero-mean fallback.\n            _, nll = model(tensor, label=torch.ones(tensor.shape[0], device=device))\n        centers = batch_starts[usable] + SEGMENT_LENGTH // 2\n        for center, value in zip(centers, nll.tolist(), strict=True):\n            if np.isfinite(value):\n                scores[center] = value\n    return scores"
     },
     {
       "fileName": "stgnf_app/inference.py",
       "title": "聚合与平滑",
-      "lineStart": 331,
-      "activeLine": 339,
+      "lineStart": 360,
+      "activeLine": 368,
       "source": "    score_matrix = np.asarray(anomaly_scores or [[np.nan] * count], dtype=np.float64)\n    valid_scores = np.isfinite(score_matrix)\n    raw_frame_scores = np.max(np.where(valid_scores, score_matrix, -np.inf), axis=0)\n    scored_frames = np.isfinite(raw_frame_scores)\n    finite_scores = raw_frame_scores[scored_frames]\n    frame_scores = np.where(scored_frames, raw_frame_scores, 0.0)\n    edges = np.flatnonzero(np.diff(np.r_[False, scored_frames, False]))\n    for i, j in edges.reshape(-1, 2):\n        frame_scores[i:j] = smooth_scores([frame_scores[i:j].copy()])[0]\n    if scores_only:\n        return {\"model_id\": model_id, \"values\": frame_scores[scored_frames].tolist()}\n    policy = calibration(model_id)\n    default_threshold = policy[\"threshold\"] if policy else None\n    intervals = alert_intervals(\n        frame_scores,\n        scored_frames,\n        default_threshold,\n        policy[\"minimum\"] if policy else 1,\n    )"
     },
     {
       "fileName": "stgnf_app/inference.py",
       "title": "告警区间",
-      "lineStart": 164,
-      "activeLine": 169,
+      "lineStart": 168,
+      "activeLine": 173,
       "source": "def alert_intervals(scores, mask, threshold, minimum):\n    if threshold is None:\n        return []\n    flags = mask & (scores > threshold)\n    edges = np.flatnonzero(np.diff(np.r_[False, flags, False]))\n    return [[int(i), int(j)] for i, j in edges.reshape(-1, 2) if j - i >= minimum]"
     }
   ]

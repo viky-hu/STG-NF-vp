@@ -3,10 +3,16 @@ from unittest.mock import Mock
 
 import numpy as np
 import torch
+from ultralytics.utils import YAML
 
 from models.STG_NF.model_pose import STG_NF
-from stgnf_app.config import OFFICIAL_CHECKPOINT, SEGMENT_LENGTH
-from stgnf_app.inference import _load_checkpoint, _score_track, coco17_to_openpose18
+from stgnf_app.config import BYTETRACK_CONFIG, OFFICIAL_CHECKPOINT, SEGMENT_LENGTH
+from stgnf_app.inference import (
+    _interpolate_short_gaps,
+    _load_checkpoint,
+    _score_track,
+    coco17_to_openpose18,
+)
 from utils.data_utils import normalize_pose
 
 
@@ -41,6 +47,63 @@ class PosePipelineTests(unittest.TestCase):
         self.assertEqual(
             [(index, score) for index, score in enumerate(scores) if score is not None],
             [(SEGMENT_LENGTH // 2, 1.0), (SEGMENT_LENGTH + 5 + SEGMENT_LENGTH // 2, 2.0)],
+        )
+
+    def test_short_internal_gaps_are_interpolated_and_scored(self) -> None:
+        left = np.arange(54, dtype=np.float32).reshape(18, 3)
+        right = left + 6
+        for missing in ([None], [np.full_like(left, np.nan), None]):
+            with self.subTest(gap=len(missing)):
+                center = SEGMENT_LENGTH // 2
+                track = [left] * center + missing + [right] * (center - len(missing))
+
+                interpolated = _interpolate_short_gaps(track)
+
+                self.assertIsNot(interpolated, track)
+                for offset, original in enumerate(missing):
+                    np.testing.assert_allclose(
+                        interpolated[center + offset],
+                        left + (right - left) * ((offset + 1) / (len(missing) + 1)),
+                    )
+                    self.assertIs(track[center + offset], original)
+                model = Mock(return_value=(None, torch.tensor([1.0])))
+                scores = _score_track(model, track, width=856, height=480, device="cpu")
+                model.assert_called_once()
+                self.assertEqual(scores, [None] * center + [1.0] + [None] * (center - 1))
+
+    def test_three_frame_gap_stays_unscored(self) -> None:
+        pose = np.arange(54, dtype=np.float32).reshape(18, 3)
+        track = [pose] * 12 + [None] * 3 + [pose] * 12
+        self.assertEqual(_interpolate_short_gaps(track)[12:15], [None] * 3)
+        model = Mock()
+        self.assertEqual(
+            _score_track(model, track, width=856, height=480, device="cpu"),
+            [None] * len(track),
+        )
+        model.assert_not_called()
+
+    def test_track_ends_are_not_extrapolated(self) -> None:
+        pose = np.arange(54, dtype=np.float32).reshape(18, 3)
+        invalid = np.full_like(pose, np.inf)
+        interpolated = _interpolate_short_gaps([None, pose, invalid, None])
+        self.assertIsNone(interpolated[0])
+        self.assertIs(interpolated[1], pose)
+        self.assertIs(interpolated[2], invalid)
+        self.assertIsNone(interpolated[3])
+
+    def test_surveillance_bytetrack_config(self) -> None:
+        self.assertTrue(BYTETRACK_CONFIG.is_file())
+        self.assertEqual(
+            YAML.load(BYTETRACK_CONFIG),
+            {
+                "tracker_type": "bytetrack",
+                "track_high_thresh": 0.18,
+                "track_low_thresh": 0.1,
+                "new_track_thresh": 0.18,
+                "track_buffer": 45,
+                "match_thresh": 0.8,
+                "fuse_score": True,
+            },
         )
 
     @unittest.skipUnless(OFFICIAL_CHECKPOINT.is_file(), "download the official checkpoint with `uv run stgnf prepare`")

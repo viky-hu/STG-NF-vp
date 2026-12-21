@@ -3,6 +3,8 @@ import {
   useState,
   useContext,
   useEffect,
+  useCallback,
+  useRef,
   type ReactNode,
 } from "react";
 import type { MainNavKey } from "../MainWindow";
@@ -101,6 +103,34 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     );
   return body;
 }
+type ClipList = { clips: Clip[] };
+
+let prefetchedClips:
+  | { response: Promise<ClipList>; expiresAt: number }
+  | undefined;
+
+function loadClips(refresh: boolean) {
+  if (!refresh && prefetchedClips && Date.now() < prefetchedClips.expiresAt)
+    return prefetchedClips.response;
+
+  const response = request<ClipList>(refresh ? "clips?refresh=1" : "clips");
+  const entry = { response, expiresAt: Infinity };
+  prefetchedClips = entry;
+  void response.then(
+    () => {
+      entry.expiresAt = Date.now() + 10_000;
+    },
+    () => {
+      if (prefetchedClips === entry) prefetchedClips = undefined;
+    },
+  );
+  return response;
+}
+
+export function prefetchClips() {
+  void loadClips(false);
+}
+
 function useModel(navigate: Navigate) {
   const [clips, list] = useState<Clip[]>([]),
     [clip, select] = useState<Clip>(),
@@ -110,30 +140,68 @@ function useModel(navigate: Navigate) {
     [job, update] = useState<Job>(),
     [error, warn] = useState(""),
     [pending, wait] = useState(false);
-  function choose(item: Clip) {
+  const selectedClip = useRef<Clip | undefined>(undefined);
+  const currentLoad = useRef<{
+    controller: AbortController;
+    imports: Clip[];
+  } | null>(null);
+
+  const selectClip = useCallback((item: Clip) => {
+    selectedClip.current = item;
     select(item);
     setStart(0);
     setEnd(item.duration_seconds);
     update(undefined);
+  }, []);
+
+  function choose(item: Clip) {
+    selectClip(item);
     warn("");
   }
-  async function refresh() {
-    try {
+
+  const load = useCallback(
+    (refresh: boolean) => {
+      currentLoad.current?.controller.abort();
+      const controller = new AbortController();
+      const imports: Clip[] = [];
+      currentLoad.current = { controller, imports };
+      const { signal } = controller;
       warn("");
-      const [s, c] = await Promise.all([
-        request<Status>("status"),
-        request<{ clips: Clip[] }>("clips"),
-      ]);
-      set(s);
-      list(c.clips);
-      if (!clip && c.clips.length) choose(c.clips[0]);
-    } catch (err) {
-      warn(String(err));
-    }
-  }
+
+      const reportError = (err: unknown) => {
+        if (!signal.aborted) warn(String(err));
+      };
+
+      void loadClips(refresh).then(({ clips: items }) => {
+        if (signal.aborted) return;
+        // Keep uploads completed after this list request started.
+        const next = [
+          ...imports,
+          ...items.filter(
+            (item) => !imports.some((added) => added.id === item.id),
+          ),
+        ];
+        list(next);
+        if (!selectedClip.current && next[0]) selectClip(next[0]);
+      }, reportError);
+
+      void request<Status>(refresh ? "status?refresh=1" : "status", {
+        signal,
+      }).then((value) => {
+        if (!signal.aborted) set(value);
+      }, reportError);
+    },
+    [selectClip],
+  );
+
   useEffect(() => {
-    void refresh();
-  }, []);
+    load(false);
+    return () => currentLoad.current?.controller.abort();
+  }, [load]);
+
+  function refresh() {
+    load(true);
+  }
   const active = job?.status === "queued" || job?.status === "running";
   useEffect(() => {
     if (!active || !job) return;
@@ -177,7 +245,9 @@ function useModel(navigate: Navigate) {
         "clips?name=" + encodeURIComponent(file.name),
         { method: "POST", body: file },
       );
-      list([c, ...clips]);
+      prefetchedClips = undefined;
+      currentLoad.current?.imports.unshift(c);
+      list((items) => [c, ...items.filter((item) => item.id !== c.id)]);
       choose(c);
     });
   }

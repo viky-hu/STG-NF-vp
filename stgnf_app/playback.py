@@ -37,6 +37,8 @@ def playback_file(clip: dict, path: Path, convert: bool = False) -> Path:
             ]
         )
     target = cache / f"{clip['id']}-{stamp}.mp4"
+    if target.is_file():
+        return target
     with _encode_lock:
         if target.is_file():
             return target
