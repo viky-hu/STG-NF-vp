@@ -37,7 +37,11 @@ export function ReportSummaryPanel({ r }: { r: Result }) {
         {r.threshold === null
           ? "未校准，只显示分数。"
           : "告警阈值 " + r.threshold.toFixed(2) + " · 连续 3 帧超阈值"}
+        {!!r.stitched_merges && r.stitched_merges > 0 && (
+          <> · 自动缝合 {r.stitched_merges} 段断轨</>
+        )}
       </p>
+      {r.fps_info?.fps_warning && <p>{r.fps_info.fps_warning}</p>}
       {ref && ref.abnormal > 0 && (
         <div className="ref-note">
           <b>

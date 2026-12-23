@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from stgnf_app.config import VIDEO_ROOT
+from stgnf_app.ingest import read_ingest_metadata
 
 VIDEO_EXTENSIONS = {".avi", ".mkv", ".mov", ".mp4", ".m4v"}
 FRAME_EXTENSIONS = {".jpg", ".jpeg", ".png"}
@@ -47,7 +48,9 @@ def _scan_clips() -> list[dict]:
         width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         capture.release()
+        info = read_ingest_metadata(path) or {}
         clips.append({
+            **{k: info[k] for k in ("source_fps", "effective_fps", "fps_action", "fps_warning") if k in info},
             "id": clip_id,
             "name": path.stem,
             "source": "video",

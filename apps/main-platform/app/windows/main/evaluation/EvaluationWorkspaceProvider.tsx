@@ -13,6 +13,10 @@ import { EvaluationReportWorkspace } from "./EvaluationReportWorkspace";
 import { AnatomyGraph } from "../anatomy/AnatomyGraph";
 import { OverviewDashboard } from "../overview/OverviewDashboard";
 export type Clip = {
+  source_fps?: number | null;
+  effective_fps?: number | null;
+  fps_action?: string | null;
+  fps_warning?: string | null;
   name: string;
   id: string;
   source: string;
@@ -61,6 +65,8 @@ export type Log = {
   progress: number;
 };
 export type Result = {
+  stitched_merges?: number;
+  fps_info?: Pick<Clip, "fps" | "source_fps" | "effective_fps" | "fps_action" | "fps_warning">;
   reference?: {
     abnormal: number;
     covered: number;

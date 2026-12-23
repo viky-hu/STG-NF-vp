@@ -21,3 +21,4 @@ yolo11n-pose.pt
 outputs/
 *.log
 checkpoints/*.calibration.json
+tmp_ucf_fight_eval/

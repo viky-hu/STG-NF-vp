@@ -28,6 +28,7 @@ from stgnf_app.config import (
     YOLO_WEIGHTS,
 )
 from stgnf_app.inference import calibration, fingerprint, frame_range, iter_frames
+from stgnf_app.ingest import normalize_video_fps
 from stgnf_app.jobs import create_job, get_job, job_payload
 from stgnf_app.playback import playback_file
 
@@ -178,17 +179,12 @@ async def upload(request: Request, name: str):
                 if stream.tell() + len(chunk) > 2**31:
                     raise HTTPException(413, "导入上限为 2 GiB")
                 stream.write(chunk)
-        cap = cv2.VideoCapture(str(temp))
         try:
-            if (
-                not cap.read()[0]
-                or cap.get(cv2.CAP_PROP_FRAME_COUNT) < 1
-                or cap.get(cv2.CAP_PROP_FPS) <= 0
-            ):
-                raise HTTPException(422, "无法解码此视频")
-        finally:
-            cap.release()
-        temp.rename(dest)
+            dest, _ = await run_in_threadpool(
+                normalize_video_fps, temp, folder, dest.stem, suffix
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     finally:
         temp.unlink(missing_ok=True)
     clips = await run_in_threadpool(discover_clips, refresh=True)

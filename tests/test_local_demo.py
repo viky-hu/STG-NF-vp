@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -76,3 +77,19 @@ class LocalDemoTests(unittest.TestCase):
                 '{"threshold":12,"minimum":3,"model_id":"old"}'
             )
             self.assertIsNone(calibration("new"))
+
+    def test_calibration_requires_v2_and_target_fps(self):
+        from stgnf_app.inference import calibration
+
+        with (
+            patch("stgnf_app.inference.TRAINED_CHECKPOINT") as model,
+            patch("stgnf_app.inference.fingerprint", return_value="pose"),
+        ):
+            policy = dict(threshold=1.2, minimum=3, model_id="model", pose_id="pose",
+                          pipeline="normal-prior-v2", target_fps=25.0)
+            read = model.with_suffix.return_value.read_text
+            read.return_value = json.dumps(policy)
+            self.assertEqual(calibration("model"), policy)
+            for change in ({"pipeline": "normal-prior-v1"}, {"target_fps": 30}, {"target_fps": None}):
+                read.return_value = json.dumps(policy | change)
+                self.assertIsNone(calibration("model"))

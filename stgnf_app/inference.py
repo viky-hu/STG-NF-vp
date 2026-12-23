@@ -22,6 +22,14 @@ from stgnf_app.config import (
     BYTETRACK_CONFIG,
     GROUND_TRUTH,
     JOB_ROOT,
+    FPS_PASSTHROUGH_MAX,
+    OUTPUT_ROOT,
+    PIPELINE_VERSION,
+    TARGET_EVAL_FPS,
+    TRACK_INTERP_MAX_DIST_RATIO,
+    TRACK_STITCH_MAX_AREA_RATIO,
+    TRACK_STITCH_MAX_DIST_RATIO,
+    TRACK_STITCH_MAX_GAP,
     SEGMENT_LENGTH,
     TRACK_MAX_INTERP_GAP,
     TRAINED_CHECKPOINT,
@@ -29,6 +37,7 @@ from stgnf_app.config import (
     YOLO_IMGSZ,
     YOLO_WEIGHTS,
 )
+from stgnf_app.ingest import ensure_normalized_cache, probe_video_fps, read_ingest_metadata
 from utils.data_utils import normalize_pose
 from utils.scoring_utils import smooth_scores
 
@@ -157,7 +166,8 @@ def calibration(model_id):
         if (
             math.isfinite(value["threshold"])
             and value.get("minimum") == 3
-            and value.get("pipeline") == "normal-prior-v1"
+            and value.get("pipeline") == PIPELINE_VERSION
+            and value.get("target_fps") == TARGET_EVAL_FPS
             and value["model_id"] == model_id
             and value["pose_id"] == fingerprint(YOLO_WEIGHTS)
         ):
@@ -187,8 +197,73 @@ def coco17_to_openpose18(keypoints: np.ndarray) -> np.ndarray:
     ]
 
 
+def _box_distance(a, b):
+    ax, ay, ar, ab = map(float, a)
+    bx, by, br, bb = map(float, b)
+    return math.hypot(ax + ar - bx - br, ay + ab - by - bb) / (
+        2 * max(10.0, ab - ay, bb - by)
+    )
+
+
+def _stitch_tracklets(
+    track_poses: dict[int, list[np.ndarray | None]],
+    track_boxes: dict[int, dict[int, np.ndarray]],
+    max_gap=TRACK_STITCH_MAX_GAP,
+    max_dist_ratio=TRACK_STITCH_MAX_DIST_RATIO,
+    max_area_ratio=TRACK_STITCH_MAX_AREA_RATIO,
+):
+    """Greedily link free endpoints. Joining chains never changes other endpoints."""
+    starts = {}
+    for tid, boxes in track_boxes.items():
+        if boxes:
+            starts.setdefault(min(boxes), []).append(tid)
+
+    def area(box):
+        x, y, r, b = map(float, box)
+        return (r - x) * (b - y)
+
+    candidates = []
+    for tid, boxes in track_boxes.items():
+        if not boxes:
+            continue
+        end = max(boxes)
+        a = boxes[end]
+        for gap in range(max_gap + 1):
+            start = end + gap + 1
+            for other in starts.get(start, ()):
+                b = track_boxes[other][start]
+                small, large = sorted((area(a), area(b)))
+                distance = _box_distance(a, b)
+                if large / max(1.0, small) <= max_area_ratio and distance <= max_dist_ratio:
+                    candidates.append((distance + 0.05 * gap, tid, other))
+
+    successors = {}
+    linked = set()
+    for _, left, right in sorted(candidates):
+        if left not in successors and right not in linked:
+            successors[left] = right
+            linked.add(right)
+
+    poses, boxes, members = {}, {}, {}
+    for root in track_poses:
+        if root in linked:
+            continue
+        poses[root] = track_poses[root].copy()
+        boxes[root] = track_boxes[root].copy()
+        members[root] = [root]
+        tid = root
+        while tid in successors:
+            tid = successors[tid]
+            members[root].append(tid)
+            boxes[root].update(track_boxes[tid])
+            for frame in track_boxes[tid]:
+                poses[root][frame] = track_poses[tid][frame]
+    return poses, boxes, members, len(successors)
+
+
 def _interpolate_short_gaps(
-    poses: list[np.ndarray | None], max_gap: int = TRACK_MAX_INTERP_GAP
+    poses: list[np.ndarray | None], max_gap: int = TRACK_MAX_INTERP_GAP,
+    boxes=None, max_dist_ratio=TRACK_INTERP_MAX_DIST_RATIO,
 ) -> list[np.ndarray | None]:
     """Fill bounded gaps for scoring while preserving the original track."""
     interpolated = poses.copy()
@@ -199,7 +274,10 @@ def _interpolate_short_gaps(
         if previous_valid is not None:
             left_index, left_pose = previous_valid
             gap = index - left_index - 1
-            if 1 <= gap <= max_gap:
+            if 1 <= gap <= max_gap and (
+                boxes is None or left_index not in boxes or index not in boxes
+                or _box_distance(boxes[left_index], boxes[index]) <= max_dist_ratio
+            ):
                 for offset in range(1, gap + 1):
                     weight = offset / (gap + 1)
                     interpolated[left_index + offset] = (
@@ -210,9 +288,10 @@ def _interpolate_short_gaps(
 
 
 def _score_track(
-    model: STG_NF, poses: list[np.ndarray | None], width: int, height: int, device: str
+    model: STG_NF, poses: list[np.ndarray | None], width: int, height: int, device: str,
+    boxes=None,
 ) -> list[float | None]:
-    poses = _interpolate_short_gaps(poses)
+    poses = _interpolate_short_gaps(poses, boxes=boxes)
     scores: list[float | None] = [None] * len(poses)
     valid = [pose is not None and np.isfinite(pose).all() for pose in poses]
     starts = [
@@ -276,6 +355,7 @@ def run_inference(
     start_ms: int = 0,
     end_ms: int | None = None,
     scores_only: bool = False,
+    source_override: Path | None = None,
 ) -> dict:
     def update(value: int, message: str) -> None:
         if progress:
@@ -288,6 +368,18 @@ def run_inference(
     if not checkpoint.is_file():
         raise FileNotFoundError("自训模型不存在，请先完成训练")
     model_id = fingerprint(checkpoint)
+    if source_override is None and clip["source"] == "video" and clip["fps"] > FPS_PASSTHROUGH_MAX:
+        source_override = ensure_normalized_cache(source_path, OUTPUT_ROOT / "normalized")
+    if source_override is not None:
+        source_path = source_override
+        probe = probe_video_fps(source_path, max_sample_pairs=0)
+        info = read_ingest_metadata(source_path) or {}
+        fps = probe["source_fps"]
+        clip = dict(clip, source="video", fps=fps, width=probe["width"], height=probe["height"],
+                    frame_count=probe["frame_count"], duration_seconds=round(probe["frame_count"] / fps, 2))
+        for key in ("source_fps", "effective_fps", "fps_action", "fps_warning"):
+            if key in info:
+                clip[key] = info[key]
     span = frame_range(clip, start_ms, end_ms)
     fps, width, height = clip["fps"], clip["width"], clip["height"]
     count = len(span)
@@ -347,14 +439,18 @@ def run_inference(
 
     track_scores: dict[int, list[float | None]] = {}
     anomaly_scores: list[list[float]] = []
-    for index, (track_id, poses) in enumerate(sorted(track_poses.items())):
-        scores = _score_track(model, poses, width, height, device)
-        track_scores[track_id] = scores
+    stitched, boxes_by_root, members, merges = _stitch_tracklets(track_poses, track_boxes)
+    for index, (track_id, poses) in enumerate(sorted(stitched.items())):
+        scores = _score_track(model, poses, width, height, device, boxes=boxes_by_root[track_id])
+        for tid in members[track_id]:
+            track_scores[tid] = [None] * count
+            for frame in track_boxes[tid]:
+                track_scores[tid][frame] = scores[frame]
         anomaly_scores.append(
             [float(score) if score is not None else float("nan") for score in scores]
         )
         update(
-            62 + int(20 * (index + 1) / len(track_poses)),
+            62 + int(20 * (index + 1) / len(stitched)),
             f"STG-NF 对 Track {track_id} 逐窗评分",
         )
 
@@ -484,7 +580,15 @@ def run_inference(
     temporary_path.unlink(missing_ok=True)
 
     result = {
-        "pipeline": "normal-prior-v1",
+        "pipeline": PIPELINE_VERSION,
+        "stitched_merges": merges,
+        "fps_info": {
+            "fps": fps,
+            "source_fps": clip.get("source_fps", fps),
+            "effective_fps": clip.get("effective_fps"),
+            "fps_action": clip.get("fps_action"),
+            "fps_warning": clip.get("fps_warning"),
+        },
         "clip": clip,
         "video_url": f"/api/jobs/{job_id}/video",
         "frame_scores": [

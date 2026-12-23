@@ -11,6 +11,7 @@ from stgnf_app.inference import (
     _interpolate_short_gaps,
     _load_checkpoint,
     _score_track,
+    _stitch_tracklets,
     coco17_to_openpose18,
 )
 from utils.data_utils import normalize_pose
@@ -52,7 +53,7 @@ class PosePipelineTests(unittest.TestCase):
     def test_short_internal_gaps_are_interpolated_and_scored(self) -> None:
         left = np.arange(54, dtype=np.float32).reshape(18, 3)
         right = left + 6
-        for missing in ([None], [np.full_like(left, np.nan), None]):
+        for missing in ([None], [np.full_like(left, np.nan), None], [None] * 4):
             with self.subTest(gap=len(missing)):
                 center = SEGMENT_LENGTH // 2
                 track = [left] * center + missing + [right] * (center - len(missing))
@@ -64,6 +65,7 @@ class PosePipelineTests(unittest.TestCase):
                     np.testing.assert_allclose(
                         interpolated[center + offset],
                         left + (right - left) * ((offset + 1) / (len(missing) + 1)),
+                        atol=1e-5,
                     )
                     self.assertIs(track[center + offset], original)
                 model = Mock(return_value=(None, torch.tensor([1.0])))
@@ -71,10 +73,39 @@ class PosePipelineTests(unittest.TestCase):
                 model.assert_called_once()
                 self.assertEqual(scores, [None] * center + [1.0] + [None] * (center - 1))
 
-    def test_three_frame_gap_stays_unscored(self) -> None:
+    def test_gap_displacement_guard(self):
+        pose = np.ones((18, 3))
+        track = [pose, None, pose]
+        boxes = {0: np.array([0, 0, 10, 20]), 2: np.array([31, 0, 41, 20])}
+        self.assertIsNone(_interpolate_short_gaps(track, boxes=boxes)[1])
+        boxes[2] = np.array([30, 0, 40, 20])
+        np.testing.assert_allclose(_interpolate_short_gaps(track, boxes=boxes)[1], pose)
+
+    def test_stitch_prefers_closest_and_keeps_original_tracks(self):
+        box = np.array([0, 0, 10, 20])
+        boxes = {1: {0: box}, 2: {2: box + 2}, 3: {2: box}, 4: {9: box}}
+        tracks = {tid: [box if i in frames else None for i in range(10)]
+                  for tid, frames in boxes.items()}
+        poses, joined, members, count = _stitch_tracklets(tracks, boxes)
+        self.assertEqual(count, 2)
+        self.assertEqual(members, {1: [1, 3, 4], 2: [2]})
+        self.assertEqual(set(joined[1]), {0, 2, 9})
+        self.assertIs(poses[1][9], box)
+        self.assertIsNone(tracks[1][9])
+        self.assertEqual(set(boxes[1]), {0})
+
+    def test_stitch_rejects_overlap_long_gap_jump_and_scale_change(self):
+        box = np.array([0, 0, 10, 20])
+        for start, other in [(0, box), (8, box), (1, box + 100), (1, box * 2)]:
+            with self.subTest(start=start, other=other):
+                boxes = {1: {0: box}, 2: {start: other}}
+                poses = {1: [box] + [None] * 8, 2: [None] * start + [other] + [None] * (8 - start)}
+                self.assertEqual(_stitch_tracklets(poses, boxes)[3], 0)
+
+    def test_five_frame_gap_stays_unscored(self) -> None:
         pose = np.arange(54, dtype=np.float32).reshape(18, 3)
-        track = [pose] * 12 + [None] * 3 + [pose] * 12
-        self.assertEqual(_interpolate_short_gaps(track)[12:15], [None] * 3)
+        track = [pose] * 12 + [None] * 5 + [pose] * 12
+        self.assertEqual(_interpolate_short_gaps(track)[12:17], [None] * 5)
         model = Mock()
         self.assertEqual(
             _score_track(model, track, width=856, height=480, device="cpu"),
@@ -100,9 +131,9 @@ class PosePipelineTests(unittest.TestCase):
                 "tracker_type": "bytetrack",
                 "track_high_thresh": 0.18,
                 "track_low_thresh": 0.1,
-                "new_track_thresh": 0.18,
-                "track_buffer": 45,
-                "match_thresh": 0.8,
+                "new_track_thresh": 0.28,
+                "track_buffer": 60,
+                "match_thresh": 0.88,
                 "fuse_score": True,
             },
         )

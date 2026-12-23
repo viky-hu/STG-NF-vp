@@ -81,8 +81,9 @@ export function TestCaseSelector() {
               <span className="evaluation-selector-main">
                 <strong>{item.name}</strong>
                 <small>
-                  {item.width} × {item.height} · {item.frame_count} 帧 ·{" "}
-                  {item.fps.toFixed(2)} FPS
+                  {item.fps_action === "downsampled" && item.source_fps
+                    ? `已从 ${item.source_fps.toFixed(2)} 归一至 ${item.fps.toFixed(2)} FPS`
+                    : `${item.width} × ${item.height} · ${item.frame_count} 帧 · ${item.fps.toFixed(2)} FPS`}
                 </small>
               </span>
               <span className="evaluation-selector-meta">
@@ -114,6 +115,9 @@ export function TestCaseSelector() {
                   : (end - start) * clip.fps < 24
                     ? "不足 24 帧，无法评分"
                     : (end - start).toFixed(2) + " 秒 · 24 帧滑窗"}
+                {clip.fps_warning && (
+                  <small role="status"><br />{clip.fps_warning}</small>
+                )}
               </span>
               <button
                 className="evaluation-primary-button"
