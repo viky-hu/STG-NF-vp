@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import subprocess
 import time
@@ -621,5 +622,13 @@ def run_inference(
     (JOB_ROOT / f"{job_id}.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    try:
+        from stgnf_app.history_store import get_history_store
+
+        get_history_store().save_report(
+            job_id, result, json_path=JOB_ROOT / f"{job_id}.json", generate_thumb=True
+        )
+    except Exception:
+        logging.getLogger(__name__).warning("Could not index report %s", job_id, exc_info=True)
     update(100, f"片段分析完成，跟踪 {len(track_poses)} 人并生成标注视频")
     return {**result, "job_id": job_id}

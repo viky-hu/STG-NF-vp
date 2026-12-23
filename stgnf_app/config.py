@@ -14,6 +14,7 @@ VIDEO_ROOT = Path(os.environ.get("STGNF_VIDEO_ROOT", SHANGHAITECH_ROOT / "videos
 CHECKPOINT_ROOT = Path(os.environ.get("STGNF_CHECKPOINT_ROOT", ROOT / "checkpoints")).resolve()
 OUTPUT_ROOT = Path(os.environ.get("STGNF_OUTPUT_ROOT", ROOT / "outputs")).resolve()
 JOB_ROOT = OUTPUT_ROOT / "jobs"
+HISTORY_ROOT = OUTPUT_ROOT / "history"
 YOLO_WEIGHTS = CHECKPOINT_ROOT / "yolo11l-pose.pt"
 YOLO_IMGSZ = 1280
 YOLO_CONF = 0.15

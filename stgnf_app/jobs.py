@@ -111,6 +111,17 @@ def create_job(clip_id: str, start_ms=0, end_ms=None) -> InferenceJob:
     return job
 
 
+def is_job_active(job_id: str) -> bool:
+    with _lock:
+        return job_id in _jobs and _jobs[job_id].status in {"queued", "running"}
+
+
+def forget_job(job_id: str) -> None:
+    with _lock:
+        if job_id in _jobs and _jobs[job_id].status not in {"queued", "running"}:
+            del _jobs[job_id]
+
+
 def get_job(job_id: str) -> InferenceJob | None:
     with _lock:
         return _jobs.get(job_id)

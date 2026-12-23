@@ -7,12 +7,13 @@ import uuid
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
+from urllib.parse import quote
 from time import monotonic
 
 import cv2
 import torch
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -30,6 +31,7 @@ from stgnf_app.config import (
 from stgnf_app.inference import calibration, fingerprint, frame_range, iter_frames
 from stgnf_app.ingest import normalize_video_fps
 from stgnf_app.jobs import create_job, get_job, job_payload
+from stgnf_app.history_store import get_history_store
 from stgnf_app.playback import playback_file
 
 logger = logging.getLogger(__name__)
@@ -45,8 +47,26 @@ def _warm_first_clip() -> None:
         logger.warning("Could not prewarm the first clip preview", exc_info=True)
 
 
+_sync_lock = Lock()
+_synced_store = None
+
+
+def _ensure_history_synced():
+    global _synced_store
+    with _sync_lock:
+        store = get_history_store()
+        if store is not _synced_store:
+            store.sync_from_disk()
+            _synced_store = store
+        return store
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        await run_in_threadpool(_ensure_history_synced)
+    except Exception:
+        logger.warning("History sync failed", exc_info=True)
     Thread(target=_warm_first_clip, name="clip-preview-warmup", daemon=True).start()
     yield
 
@@ -147,6 +167,9 @@ def read_job(job_id: str) -> dict:
 def read_video(job_id: str) -> FileResponse:
     job = get_job(job_id)
     if job is None or not job.result or not job.result.get("video_file"):
+        fallback = get_history_store().resolve_video_path(job_id)
+        if fallback:
+            return FileResponse(fallback, media_type="video/mp4")
         raise HTTPException(status_code=404, detail="标注视频尚未生成")
     path = Path(job.result["video_file"]).resolve()
     if path.parent != (OUTPUT_ROOT / "jobs").resolve() or not path.is_file():
@@ -212,3 +235,85 @@ def play_clip(clip_id: str, convert: bool = False) -> FileResponse:
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise HTTPException(422, "无法生成可播放的预览") from exc
     return FileResponse(media, media_type="video/mp4")
+
+
+class UpdateHistoryRequest(BaseModel):
+    pinned: bool | None = None
+    note: str | None = Field(default=None, max_length=200)
+
+
+class BatchDeleteHistoryRequest(BaseModel):
+    ids: list[str]
+
+
+class CleanupHistoryRequest(BaseModel):
+    mode: str
+    keep_count: int = Field(default=20, ge=0)
+    days: int = Field(default=7, ge=0)
+    include_pinned: bool = False
+    dry_run: bool = False
+
+
+def _found(value):
+    if value is None:
+        raise HTTPException(404, "报告或文件不存在")
+    return value
+
+
+@app.get("/api/history")
+def history(q: str | None = None, verdict: str | None = None, pipeline: str | None = None,
+            pinned_only: bool = False, clip_id: str | None = None, sort: str = "newest",
+            limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)):
+    return _ensure_history_synced().list_reports(
+        q=q, verdict=verdict, pipeline=pipeline, pinned_only=pinned_only,
+        clip_id=clip_id, sort=sort, limit=limit, offset=offset)
+
+
+@app.post("/api/history/delete-batch")
+def delete_batch(body: BatchDeleteHistoryRequest):
+    return _ensure_history_synced().delete_reports(body.ids)
+
+
+@app.post("/api/history/cleanup")
+def cleanup_history(body: CleanupHistoryRequest):
+    try:
+        return _ensure_history_synced().cleanup(**body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/history/{report_id}")
+def history_detail(report_id: str):
+    return _found(_ensure_history_synced().get_report(report_id))
+
+
+@app.get("/api/history/{report_id}/video")
+def history_video(report_id: str):
+    return FileResponse(_found(_ensure_history_synced().resolve_video_path(report_id)), media_type="video/mp4")
+
+
+@app.get("/api/history/{report_id}/thumbnail")
+def history_thumbnail(report_id: str):
+    return FileResponse(_found(_ensure_history_synced().ensure_thumbnail(report_id)), media_type="image/jpeg")
+
+
+@app.get("/api/history/{report_id}/export")
+def history_export(report_id: str):
+    name, data = _found(_ensure_history_synced().export_payload(report_id))
+    return Response(data, media_type="application/json",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
+
+
+@app.patch("/api/history/{report_id}")
+def update_history(report_id: str, body: UpdateHistoryRequest):
+    return _found(_ensure_history_synced().update_report(report_id, **body.model_dump()))
+
+
+@app.delete("/api/history/{report_id}")
+def delete_history(report_id: str):
+    try:
+        return _ensure_history_synced().delete_report(report_id)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(404, "报告不存在") from exc
+    except (RuntimeError, PermissionError) as exc:
+        raise HTTPException(409, "任务运行中或文件被占用") from exc

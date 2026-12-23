@@ -64,9 +64,118 @@ export type Log = {
   message: string;
   progress: number;
 };
+export type HistoryMetadata = {
+  id: string;
+  created_at: number;
+  pinned: boolean;
+  note: string;
+  pipeline: string;
+  verdict: string;
+  has_alert: boolean;
+  alert_count: number;
+  alert_frame_count: number;
+  peak_score: number | null;
+  peak_frame_index: number | null;
+  mean_score: number | null;
+  p95_score: number | null;
+  min_score: number | null;
+  coverage_ratio: number;
+  video_exists: boolean;
+  video_size_bytes: number;
+  thumb_size_bytes: number;
+  curve_size_bytes: number;
+  total_size_bytes: number;
+  thumb_url: string | null;
+  export_url: string;
+  sparkline: (number | null)[];
+};
+export type HistorySummary = HistoryMetadata & {
+  clip_name: string;
+  clip_id: string;
+  start_sec: number;
+  end_sec: number;
+  threshold: number | null;
+  video_url: string | null;
+  intervals: number[][];
+};
+export type HistoryStorageStats = {
+  report_count: number;
+  video_count: number;
+  pinned_count: number;
+  alert_count: number;
+  legacy_count: number;
+  total_bytes: number;
+  video_bytes: number;
+  curve_bytes: number;
+  thumb_bytes: number;
+  db_bytes: number;
+  json_bytes: number;
+};
+export type HistoryReportDetail = Result & { history: HistoryMetadata };
+export type HistoryQuery = {
+  q: string;
+  verdict: string;
+  pipeline: string;
+  sort: string;
+  pinned_only: boolean;
+  offset: number;
+  clip_id?: string;
+};
+export type HistoryCleanupRequest = {
+  mode:
+    | "all"
+    | "keep_latest"
+    | "older_than_days"
+    | "deduplicate"
+    | "legacy_pipeline"
+    | "video_only";
+  days: number;
+  keep_count: number;
+  include_pinned: boolean;
+  dry_run?: boolean;
+};
+export type HistoryCleanupResult = {
+  mode: string;
+  dry_run: boolean;
+  matched_count: number;
+  matched_ids?: string[];
+  deleted_ids?: string[];
+  estimated_freed_bytes?: number;
+  freed_bytes?: number;
+  pinned_protected_count: number;
+  skipped_ids: string[];
+  orphan_file_count?: number;
+  orphan_files_removed?: number;
+  storage: HistoryStorageStats;
+};
+type HistoryPage = {
+  items: HistorySummary[];
+  total: number;
+  storage: HistoryStorageStats;
+};
+const initialQuery: HistoryQuery = {
+  q: "",
+  verdict: "all",
+  pipeline: "all",
+  sort: "newest",
+  pinned_only: false,
+  offset: 0,
+};
+function jsonBody(value: unknown, method = "POST") {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(value),
+  };
+}
 export type Result = {
+  history?: HistoryMetadata;
+  job_id?: string;
   stitched_merges?: number;
-  fps_info?: Pick<Clip, "fps" | "source_fps" | "effective_fps" | "fps_action" | "fps_warning">;
+  fps_info?: Pick<
+    Clip,
+    "fps" | "source_fps" | "effective_fps" | "fps_action" | "fps_warning"
+  >;
   reference?: {
     abnormal: number;
     covered: number;
@@ -137,6 +246,186 @@ export function prefetchClips() {
   void loadClips(false);
 }
 
+function useHistory(
+  job: Job | undefined,
+  update: React.Dispatch<React.SetStateAction<Job | undefined>>,
+) {
+  const [historyItems, items] = useState<HistorySummary[]>([]),
+    [historyTotal, total] = useState(0),
+    [historyStorage, storage] = useState<HistoryStorageStats>(),
+    [historyQuery, setHistoryQuery] = useState(initialQuery),
+    [historyLoading, loading] = useState(false),
+    [historyError, error] = useState(""),
+    [selectedHistoryId, select] = useState<string>(),
+    [selectedHistoryReport, detail] = useState<Result>(),
+    [historyDetailLoading, reading] = useState(false);
+  const lists = useRef(0),
+    details = useRef(0);
+  const loadHistory = useCallback(async (query: HistoryQuery) => {
+    const seq = ++lists.current;
+    loading(true);
+    error("");
+    try {
+      const params = new URLSearchParams(
+        Object.entries(query).map(([k, v]) => [k, String(v)]),
+      );
+      const page = await request<HistoryPage>("history?" + params);
+      if (seq !== lists.current) return;
+      items(page.items);
+      total(page.total);
+      storage(page.storage);
+      if (!page.items.length && query.offset)
+        setHistoryQuery({ ...query, offset: 0 });
+      detail((old) => {
+        const meta = page.items.find(
+          (x) => x.id === (old?.history?.id ?? old?.job_id),
+        );
+        return old && meta
+          ? { ...old, history: meta, video_url: meta.video_url ?? "" }
+          : old;
+      });
+      return page;
+    } catch (e) {
+      if (seq === lists.current) error(String(e));
+    } finally {
+      if (seq === lists.current) loading(false);
+    }
+  }, []);
+  const selectHistoryReport = useCallback(async (id: string) => {
+    const seq = ++details.current;
+    select(id);
+    detail(undefined);
+    reading(true);
+    error("");
+    try {
+      const data = await request<HistoryReportDetail>("history/" + id);
+      if (seq === details.current) detail(data);
+    } catch (e) {
+      if (seq === details.current) {
+        error(String(e));
+        select(undefined);
+      }
+    } finally {
+      if (seq === details.current) reading(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (job?.status === "completed" && job.result) {
+      ++details.current;
+      reading(false);
+      select(job.id);
+      detail({ ...job.result, job_id: job.id });
+      setHistoryQuery({ ...initialQuery });
+    }
+  }, [job]);
+  useEffect(() => {
+    const t = setTimeout(
+      () => void loadHistory(historyQuery),
+      historyQuery.q ? 220 : 0,
+    );
+    return () => clearTimeout(t);
+  }, [historyQuery, loadHistory]);
+  async function updateHistoryReport(
+    id: string,
+    change: Partial<Pick<HistoryMetadata, "note" | "pinned">>,
+  ) {
+    try {
+      const meta = await request<HistorySummary>(
+        "history/" + id,
+        jsonBody(change, "PATCH"),
+      );
+      detail((old) =>
+        old && (old.history?.id ?? old.job_id) === id
+          ? { ...old, history: meta }
+          : old,
+      );
+      await loadHistory(historyQuery);
+    } catch (e) {
+      error(String(e));
+    }
+  }
+  const previewHistoryCleanup = useCallback(
+    (options: HistoryCleanupRequest) =>
+      request<HistoryCleanupResult>(
+        "history/cleanup",
+        jsonBody({ ...options, dry_run: true }),
+      ),
+    [],
+  );
+  async function remove(
+    ids: string[],
+    options?: HistoryCleanupRequest,
+    batch = false,
+  ) {
+    const current = selectedHistoryId;
+    const release = current && (options || ids.includes(current));
+    const seq = details.current + (release ? 1 : 0);
+    if (release) {
+      ++details.current;
+      select(undefined);
+      detail(undefined);
+      reading(true);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    try {
+      const result = options
+        ? await request<HistoryCleanupResult>(
+            "history/cleanup",
+            jsonBody({ ...options, dry_run: false }),
+          )
+        : batch
+          ? await request<{ deleted_ids: string[]; skipped_ids: string[] }>(
+              "history/delete-batch",
+              jsonBody({ ids }),
+            )
+          : await request("history/" + ids[0], { method: "DELETE" }).then(
+              () => ({ deleted_ids: ids, skipped_ids: [] }),
+            );
+      const deleted = result.deleted_ids ?? [];
+      update((old) => (old && deleted.includes(old.id) ? undefined : old));
+      const page = await loadHistory(historyQuery);
+      if (release && seq === details.current) {
+        const index = historyItems.findIndex((x) => x.id === current);
+        const next =
+          !deleted.includes(current) || options?.mode === "video_only"
+            ? current
+            : (page?.items[Math.max(0, index)]?.id ?? page?.items[0]?.id);
+        if (next) await selectHistoryReport(next);
+        else reading(false);
+      }
+      if (result.skipped_ids.length)
+        error(
+          "已跳过 " +
+            result.skipped_ids.length +
+            " 项，请检查运行状态或文件占用",
+        );
+      return result;
+    } catch (e) {
+      if (release && seq === details.current)
+        await selectHistoryReport(current);
+      error(String(e));
+    }
+  }
+  return {
+    historyItems,
+    historyTotal,
+    historyStorage,
+    historyQuery,
+    historyLoading,
+    historyError,
+    selectedHistoryId,
+    selectedHistoryReport,
+    historyDetailLoading,
+    loadHistory,
+    setHistoryQuery,
+    selectHistoryReport,
+    updateHistoryReport,
+    deleteHistoryReport: (id: string) => remove([id]),
+    deleteHistoryBatch: (ids: string[]) => remove(ids, undefined, true),
+    previewHistoryCleanup,
+    runHistoryCleanup: (options: HistoryCleanupRequest) => remove([], options),
+  };
+}
 function useModel(navigate: Navigate) {
   const [clips, list] = useState<Clip[]>([]),
     [clip, select] = useState<Clip>(),
@@ -280,7 +569,9 @@ function useModel(navigate: Navigate) {
         );
     });
   }
+  const history = useHistory(job, update);
   return {
+    ...history,
     navigate,
     clips,
     clip,
